@@ -38,6 +38,7 @@ dbcheck run demo/lab1.sql     # сценарий лабы 1
 
 ```mermaid
 erDiagram
+    clients ||--o{ client_logins : "входит под ролью"
     clients ||--o{ account_holders : "владеет"
     accounts ||--o{ account_holders : "принадлежит"
     accounts ||--o{ cards : "к счету выпущена"
@@ -100,6 +101,10 @@ erDiagram
       int term_months
       credit_status status
       timestamptz issued_at
+    }
+    client_logins {
+      int client_id PK, FK
+      name role_name UK
     }
 ```
 
