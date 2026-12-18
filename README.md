@@ -125,7 +125,7 @@ erDiagram
 | 2 | 16 запросов | `demo/lab2.sql` |
 | 3 | представления (10_views.sql), функции (11_functions.sql), триггеры (12_triggers.sql) | `demo/lab3.sql` |
 | 4 | `db/13_fixed_race.sql`, `db/14_roles.sql`, `demo/isolation_rc.sql`, `demo/isolation_rr.sql`, `demo/deadlock.sql`, `demo/rls.sql` | `demo/lab4.sql`, `demo/race.sql`, `demo/race_fixed.sql` |
-| 5 | ... | `demo/lab5.sql` |
+| 5 | `db/30_bigdata.sql`, `db/31_indexes.sql` | `demo/lab5.sql` |
 
 ## Нормализация (Лабораторная 1)
 
@@ -224,6 +224,35 @@ erDiagram
 Функция `withdraw()` (`db/13_fixed_race.sql`) начинается с `SELECT balance ... FOR UPDATE`: строка счёта блокируется до конца транзакции. В `demo/race_fixed.sql` окно B ждёт окно A (`blocked`), после `COMMIT` окна A читает уже новый баланс 200 и получает отказ «Недостаточно средств». Снято 800, `[check]` возвращает `true`.
 
 **Почему это работает** Проверка и запись теперь не разорваны по времени: пока одна сессия держит блокировку, вторая не может прочитать баланс, поэтому видит только то, что осталось после первой. Блокируется общая строка, которую читают обе сессии.
+
+
+## Производительность (Лабораторная 5)
+
+| Запрос | Индекс | План до | До | План после | После |
+| --- | --- | --- | --- | --- | --- |
+| 1. Операция по описанию: `WHERE description = '...'` | `operations_description_idx (description)` | Seq Scan, просмотрено 105 015 строк | 27.39 мс | Index Scan, 1 строка | 0.21 мс |
+| 2. Платежи счёта 1 за июнь: `account_id = 1 AND kind = 'payment' AND created_at >= ... AND created_at < ...` | составной `operations_account_kind_date_idx (account_id, kind, created_at)` | Seq Scan | 5.93 мс | Bitmap Index Scan, 138 строк | 0.27 мс |
+| 3. Все операции за один день: `created_at >= '2026-06-15' AND created_at < '2026-06-16'` | `operations_created_at_idx (created_at)` | Seq Scan | 5.83 мс | Index Scan, 314 строк | 0.19 мс |
+| 4. Операции за день через приведение типа: `WHERE created_at::date = '2026-06-15'` | тот же `operations_created_at_idx`, запрос переписан в диапазон (запрос 3) | Seq Scan: функция над колонкой, индекс не подходит | 9.26 мс | Index Scan | 0.19 мс |
+| 5. Поиск слова в описании: `WHERE description LIKE '%парковк%'` | GIN `operations_description_fts_idx`, запрос через `to_tsvector(...) @@ plainto_tsquery(...)` | Seq Scan: «%» в начале, B-дерево не помогает | 26.24 мс | Bitmap Index Scan по GIN, 2420 строк | 1.52 мс |
+
+**Индекс есть, но не используется** (шаги 8 и 9 в `demo/lab5.sql`, оба остаются `Seq Scan`):
+
+- `WHERE created_at::date = '2026-06-15'`: условие с функцией над колонкой, индекс по `created_at` хранит значения колонки, а не результат приведения. Решение: переписать в диапазон (запрос 3), 8.0 мс против 0.07 мс.
+- `WHERE description LIKE '%парковк%'`: «%» в начале, поиск по середине строки, B-дерево отсортировано по началу строки и ничего не знает о середине. 18 мс; для такого поиска нужен GIN.
+
+**Размеры**: таблица `operations` 12 MB, все её индексы 28 MB, вместе 41 MB.
+
+| Индекс | Размер |
+| --- | --- |
+| `operations_description_idx` | 8856 kB |
+| `operations_description_fts_idx` (GIN) | 6256 kB |
+| `operations_kind_date_amount_idx` (покрывающий) | 5008 kB |
+| `operations_account_kind_date_idx` (составной) | 3256 kB |
+| `operations_created_at_idx` | 2328 kB |
+| `operations_pkey` | 2312 kB |
+| `operations_card_idx` | 728 kB |
+| `operations_big_amount_idx` (частичный) | 48 kB |
 
 <!--
   Разделы, которые добавляются по ходу курса:
